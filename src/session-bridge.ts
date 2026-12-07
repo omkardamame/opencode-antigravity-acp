@@ -2322,7 +2322,7 @@ export class SessionBridgeManager {
         logNativeTool(name, update.kind, rawInput, displayName)
         const jsonInput = JSON.stringify(
           toolName === "bash" && typeof update.title === "string" && update.title.trim()
-            ? { description: update.title, ...(input as Record<string, unknown>) }
+            ? { ...(input as Record<string, unknown>), description: update.title }
             : input,
         )
         ;(turn.nativeToolText ??= new Map()).set(callId, `${name}\n${update.title ?? ""}\n${JSON.stringify(rawInput)}`)

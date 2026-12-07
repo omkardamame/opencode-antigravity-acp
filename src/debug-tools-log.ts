@@ -17,7 +17,7 @@ const SK_TOKEN_RE = /\bsk-[A-Za-z0-9_-]{16,}/g
 const GH_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9]{20,}/g
 const AIZA_TOKEN_RE = /\bAIza[0-9A-Za-z_-]{20,}/g
 const YA29_TOKEN_RE = /\bya29\.[0-9A-Za-z_-]+/g
-const BARE_TOKEN_RE = /[A-Za-z0-9_-]{32,}/g
+const BARE_TOKEN_RE = /[A-Za-z0-9_-]{32,}/g // Intentionally over-redacts (SHAs, long names): debug-only log.
 
 function redactString(value: string): string {
   const home = homedir()

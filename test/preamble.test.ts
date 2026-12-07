@@ -98,6 +98,8 @@ interface SharedBridgeState {
   prompts?: { id: string; blocks: readonly AcpContentBlock[] }[]
   newSessions?: string[]
   resumeAttempts?: string[]
+  /** When set, the next N proc.prompt() calls reject instead of succeeding. */
+  failPrompts?: number
 }
 
 function mockBridge(onSetModel?: () => void, shared?: SharedBridgeState) {
@@ -145,6 +147,10 @@ function mockBridge(onSetModel?: () => void, shared?: SharedBridgeState) {
         notifyCancel: () => {},
         dispose: async () => { proc.isClosed = true },
         prompt: async (id: string, blocks: readonly AcpContentBlock[]) => {
+          if (shared?.failPrompts) {
+            shared.failPrompts -= 1
+            throw new Error("prompt exploded")
+          }
           prompts.push({ id, blocks })
           return { stopReason: "end_turn" }
         },
@@ -343,7 +349,7 @@ test("delivered then reload does not resend the preamble", async () => {
   ])
 })
 
-test("warm start, reload, then first prompt sends the preamble once", async () => {
+test("warm start then reload resumes without re-injecting the preamble", async () => {
   writeFileSync(preamblePath, "preamble")
   const shared: Required<SharedBridgeState> = {
     storage: new Map<string, string>(),
@@ -368,12 +374,54 @@ test("warm start, reload, then first prompt sends the preamble once", async () =
     await reloaded.bridge.disposeAll()
   }
 
+  // The warmed session was never prompted, but its stored id resumes with no
+  // marker — indistinguishable from a pre-upgrade session with history, so the
+  // preamble counts as delivered rather than risking a mid-conversation inject.
   expect(shared.newSessions).toEqual(["agy-1"])
   expect(shared.resumeAttempts).toEqual(["agy-1"])
   expect(shared.prompts).toEqual([
-    { id: "agy-1", blocks: [text("preamble"), text("first after reload")] },
+    { id: "agy-1", blocks: [text("first after reload")] },
     { id: "agy-1", blocks: [text("second after reload")] },
   ])
+})
+
+test("pre-upgrade resume (stored id, no marker) does not inject into history", async () => {
+  writeFileSync(preamblePath, "preamble")
+  const shared: Required<SharedBridgeState> = {
+    storage: new Map<string, string>(),
+    prompts: [],
+    newSessions: [],
+    resumeAttempts: [],
+  }
+  const { bridge, send } = mockBridge(undefined, shared)
+  try {
+    await bridge.setCodeMode(sessionID, false)
+    // Seed after setCodeMode: resetSession wipes stored ids.
+    // Seed after setCodeMode: resetSession wipes stored ids.
+    shared.storage.set("antigravity-acp:session:oc-session", "agy-0")
+    await send([user("first"), assistant("Earlier ACP reply", true), user("follow-up")])
+  } finally {
+    await bridge.disposeAll()
+  }
+
+  expect(shared.newSessions).toEqual([])
+  expect(shared.resumeAttempts).toEqual(["agy-0"])
+  expect(shared.prompts).toEqual([{ id: "agy-0", blocks: [text("follow-up")] }])
+  expect(shared.storage.get("antigravity-acp:preamble:oc-session")).toBe("agy-0")
+})
+
+test("a failed first prompt retries with the preamble still pending", async () => {
+  writeFileSync(preamblePath, "preamble")
+  const shared: SharedBridgeState = { failPrompts: 1 }
+  const { bridge, prompts, send } = mockBridge(undefined, shared)
+  try {
+    await bridge.setCodeMode(sessionID, false)
+    await expect(send([user("first")])).rejects.toThrow("prompt exploded")
+    await send([user("first")])
+    expect(prompts).toEqual([{ id: "agy-1", blocks: [text("preamble"), text("first")] }])
+  } finally {
+    await bridge.disposeAll()
+  }
 })
 
 test("new acpSessionId after model switch sends the preamble once again across reload", async () => {

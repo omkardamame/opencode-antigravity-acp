@@ -1608,8 +1608,16 @@ export class SessionBridgeManager {
         }
         s.proc = proc
         s.acpSessionId = resumedSessionId ?? String(res.sessionId)
-        s.pendingPreambleSessionId =
-          freshSession || deliveredPreambleId !== s.acpSessionId ? s.acpSessionId : undefined
+        if (!freshSession && deliveredPreambleId === undefined) {
+          // Pre-upgrade resume: sessions stored before the preamble marker
+          // existed have an id but no marker, and already own history — treat
+          // the preamble as delivered instead of injecting it mid-conversation.
+          s.pendingPreambleSessionId = undefined
+          await this.runPreambleDeliveredSet(s.sessionID, s.acpSessionId)
+        } else {
+          s.pendingPreambleSessionId =
+            freshSession || deliveredPreambleId !== s.acpSessionId ? s.acpSessionId : undefined
+        }
         s.acpToolsSignature = acpToolsSignatureFor(s)
         s.lastError = null
         // A warm-driven fresh *replacement* (a stored id existed but resume
@@ -2843,11 +2851,14 @@ export class SessionBridgeManager {
         const stream = bridge.createBoundStream(s, turn, options.abortSignal, () => {
           if (options.abortSignal?.aborted) return
           s.pendingFreshHandoff = undefined
+          // Consumed here but persisted only after the prompt settles
+          // successfully: a failed first prompt retries with the preamble.
+          let consumedPreambleSessionId: string | undefined
           if (s.pendingPreambleSessionId === acpSessionId) {
+            consumedPreambleSessionId = acpSessionId
             s.pendingPreambleSessionId = undefined
             const preamble = bridge.readPreamble(s.sessionID, s.cwd)
             if (preamble !== undefined) promptBlocks.unshift({ type: "text", text: preamble })
-            void bridge.runPreambleDeliveredSet(s.sessionID, acpSessionId)
           }
           const pending = proc.prompt(acpSessionId, promptBlocks)
           // Track the in-flight prompt so a follow-up turn waits for a
@@ -2863,8 +2874,11 @@ export class SessionBridgeManager {
           )
           s.settlingPrompt = tracked
           pending
-            .then((res) => {
+            .then(async (res) => {
               if (turn.abortedOnApiError || bridge.disposed) return
+              if (consumedPreambleSessionId !== undefined) {
+                await bridge.runPreambleDeliveredSet(s.sessionID, consumedPreambleSessionId)
+              }
               turn.promptSettled = true
               turn.promptResult = res
               s.lastError = null
@@ -2892,6 +2906,11 @@ export class SessionBridgeManager {
             })
             .catch((err) => {
               if (turn.abortedOnApiError || bridge.disposed) return
+              if (consumedPreambleSessionId !== undefined && s.acpSessionId === consumedPreambleSessionId) {
+                // The first prompt never settled on a live session: re-arm so
+                // the retry still carries the preamble.
+                s.pendingPreambleSessionId = consumedPreambleSessionId
+              }
               turn.promptSettled = true
               const error = err instanceof Error ? err : new Error(String(err))
               turn.promptError = error

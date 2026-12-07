@@ -2874,10 +2874,12 @@ export class SessionBridgeManager {
           )
           s.settlingPrompt = tracked
           pending
-            .then(async (res) => {
+            .then((res) => {
               if (turn.abortedOnApiError || bridge.disposed) return
               if (consumedPreambleSessionId !== undefined) {
-                await bridge.runPreambleDeliveredSet(s.sessionID, consumedPreambleSessionId)
+                // Fire-and-forget like before: settling has happened, and an
+                // await here would delay turn teardown by storage round-trips.
+                void bridge.runPreambleDeliveredSet(s.sessionID, consumedPreambleSessionId)
               }
               turn.promptSettled = true
               turn.promptResult = res
